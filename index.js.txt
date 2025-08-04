@@ -1,0 +1,62 @@
+const express = require('express');
+const { google } = require('googleapis');
+const dotenv = require('dotenv');
+const summarizeEmail = require('./summarizer');
+
+dotenv.config();
+const app = express();
+const port = 3000;
+
+const oauth2Client = new google.auth.OAuth2(
+  process.env.GOOGLE_CLIENT_ID,
+  process.env.GOOGLE_CLIENT_SECRET,
+  process.env.REDIRECT_URI
+);
+
+app.get('/auth', (req, res) => {
+  const scopes = ['https://www.googleapis.com/auth/gmail.readonly'];
+  const url = oauth2Client.generateAuthUrl({
+    access_type: 'offline',
+    scope: scopes,
+  });
+  res.redirect(url);
+});
+
+app.get('/oauth2callback', async (req, res) => {
+  const code = req.query.code;
+  const { tokens } = await oauth2Client.getToken(code);
+  oauth2Client.setCredentials(tokens);
+  res.send("✅ Auth complete. Now go to /emails");
+});
+
+app.get('/emails', async (req, res) => {
+  const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
+  const messagesRes = await gmail.users.messages.list({
+    userId: 'me',
+    q: 'is:unread',
+    maxResults: 5,
+  });
+
+  const emails = [];
+  for (let msg of messagesRes.data.messages || []) {
+    const msgData = await gmail.users.messages.get({
+      userId: 'me',
+      id: msg.id,
+      format: 'full',
+    });
+
+    const subjectHeader = msgData.data.payload.headers.find(h => h.name === 'Subject');
+    const subject = subjectHeader ? subjectHeader.value : '(No subject)';
+
+    const body = Buffer.from(msgData.data.payload.parts?.[0]?.body?.data || '', 'base64').toString();
+    const summary = await summarizeEmail(subject + "\n\n" + body);
+
+    emails.push({ subject, ...summary });
+  }
+
+  res.json(emails);
+});
+
+app.listen(port, () => {
+  console.log(`✅ Go to: http://localhost:${port}/auth`);
+});
